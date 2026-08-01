@@ -1,4 +1,4 @@
-# Sushruta: Confidential AI Inference
+# Medico: Confidential AI Inference
 
 ## Canonical startup thesis and technical blueprint
 
@@ -27,11 +27,11 @@ Everything below turns that technical direction into a coherent venture thesis. 
 
 ### One sentence
 
-**Sushruta is a confidential AI inference platform that co-designs transformer models and a CKKS homomorphic-encryption runtime so organizations can run sensitive AI workloads on infrastructure that never receives their data in plaintext.**
+**Medico is a confidential AI inference platform that co-designs transformer models and a CKKS homomorphic-encryption runtime so organizations can run sensitive AI workloads on infrastructure that never receives their data in plaintext.**
 
 ### Thirty-second pitch
 
-Encryption usually protects data while it is stored or transmitted, but conventional AI inference must decrypt the data before computing on it. That creates a trust bottleneck for healthcare, finance, legal, government, and enterprise workloads. Sushruta gives the customer a client-side key and SDK, transforms a compatible model into an encryption-friendly polynomial circuit, and executes that circuit over encrypted inputs. The server sees ciphertexts and public evaluation material, never the secret key. It returns an encrypted result that only the customer can decrypt.
+Encryption usually protects data while it is stored or transmitted, but conventional AI inference must decrypt the data before computing on it. That creates a trust bottleneck for healthcare, finance, legal, government, and enterprise workloads. Medico gives the customer a client-side key and SDK, transforms a compatible model into an encryption-friendly polynomial circuit, and executes that circuit over encrypted inputs. The server sees ciphertexts and public evaluation material, never the secret key. It returns an encrypted result that only the customer can decrypt.
 
 The central innovation is not simply “put FHE around an existing LLM.” It is the co-design of:
 
@@ -829,7 +829,7 @@ The current research supports the direction but also argues for disciplined scop
 - CipherPrune shows that token pruning and variable polynomial complexity can attack the sequence-length and nonlinear-cost bottlenecks.
 - HE-MAN demonstrates the product value of compiling ordinary model formats into encrypted inference, while also illustrating that generality without deep model/circuit co-design can carry severe latency costs.
 
-The implication for Sushruta is clear: **start with a valuable bounded task, build the compiler/runtime and HE-native training loop together, and earn the right to scale model capability.**
+The implication for Medico is clear: **start with a valuable bounded task, build the compiler/runtime and HE-native training loop together, and earn the right to scale model capability.**
 
 ## 16. Primary references
 
@@ -840,4 +840,3 @@ The implication for Sushruta is clear: **start with a valuable bounded task, bui
 - Rho et al., [Encryption-Friendly LLM Architecture](https://arxiv.org/abs/2410.02486).
 - Zhang et al., [CipherPrune: Efficient and Scalable Private Transformer Inference](https://arxiv.org/abs/2502.16782).
 - Nocker et al., [HE-MAN — Homomorphically Encrypted Machine Learning with ONNX Models](https://arxiv.org/abs/2302.08260).
-

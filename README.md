@@ -1,4 +1,4 @@
-# Sushruta Private Follow-up
+# Medico
 
 A demonstration of a small neural network evaluated over CKKS-encrypted medical features. The browser converts two consultations into 20 normalized numbers, encrypts them, sends only ciphertext and evaluation keys to the server, decrypts the returned logit locally, and applies the Yes/No threshold locally.
 

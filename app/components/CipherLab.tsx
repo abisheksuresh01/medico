@@ -163,7 +163,7 @@ export default function CipherLab() {
   return (
     <main>
       <header className="site-header">
-        <div className="brand"><ShieldCheck size={24} /> Sushruta Private Follow-up</div>
+        <div className="brand"><ShieldCheck size={24} /> Medico</div>
         <div className="header-note"><LockKeyhole size={16} /> CKKS encrypted inference</div>
       </header>
 

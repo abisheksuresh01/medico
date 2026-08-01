@@ -12,7 +12,7 @@ test("server-renders the two-consultation encrypted prediction form", async () =
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
 
   const html = await response.text();
-  assert.match(html, /<title>Sushruta Private Follow-up/);
+  assert.match(html, /<title>Medico/);
   assert.match(html, /Should this patient consult a doctor again/);
   assert.match(html, /Patient context/);
   assert.match(html, /Previous medical conditions/);
