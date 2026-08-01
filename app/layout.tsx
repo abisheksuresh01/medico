@@ -13,9 +13,9 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-const title = "Sushruta Cipher Lab — Confidential AI, made visible";
+const title = "Sushruta Private Follow-up - Encrypted consultation prediction";
 const description =
-  "Run a live polynomial model over CKKS-encrypted data and verify that the evaluator never receives plaintext.";
+  "Compare two consultations and run a small neural network over CKKS-encrypted patient features.";
 
 export async function generateMetadata(): Promise<Metadata> {
   const incomingHeaders = await headers();
@@ -27,7 +27,7 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     title,
     description,
-    applicationName: "Sushruta Cipher Lab",
+    applicationName: "Sushruta Private Follow-up",
     metadataBase: new URL(origin),
     keywords: [
       "homomorphic encryption",

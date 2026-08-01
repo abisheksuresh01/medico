@@ -1,6 +1,5 @@
-import { CipherLab } from "./components/CipherLab";
+import CipherLab from "./components/CipherLab";
 
 export default function Home() {
   return <CipherLab />;
 }
-

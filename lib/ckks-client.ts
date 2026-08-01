@@ -2,10 +2,12 @@
 
 import {
   CKKS_PROFILE,
-  PRIVATE_MODEL,
+  CONSULTATION_MODEL,
   approximateBase64Bytes,
+  normalizeConsultationInput,
   plaintextInference,
-  type FeatureVector,
+  sigmoid,
+  type ConsultationInput,
   type InferenceRequest,
   type InferenceResponse,
 } from "./ckks-model";
@@ -21,11 +23,12 @@ export type InferenceStage =
   | "verified";
 
 export type EncryptedInferenceResult = {
-  plaintextLinear: number;
-  plaintextOutput: number;
-  decryptedOutput: number;
+  plaintextLogit: number;
+  decryptedLogit: number;
+  probability: number;
+  consultationRequired: boolean;
+  threshold: number;
   absoluteError: number;
-  precisionDigits: number;
   totalMs: number;
   keygenMs: number;
   encryptionMs: number;
@@ -35,21 +38,17 @@ export type EncryptedInferenceResult = {
   publicMaterialBytes: number;
   ciphertextPreview: string;
   server: InferenceResponse["metrics"];
-  security: {
-    requestedModulusBits: number;
-    maximumModulusBits: number;
-    parametersAccepted: boolean;
-  };
 };
 
 type ProgressHandler = (stage: InferenceStage) => void;
 
 export async function runEncryptedInference(
-  features: FeatureVector,
+  input: ConsultationInput,
   onProgress: ProgressHandler,
 ): Promise<EncryptedInferenceResult> {
   const totalStarted = performance.now();
   onProgress("initializing");
+  const features = normalizeConsultationInput(input);
 
   const { default: SEAL } = await import("node-seal");
   const seal = await SEAL();
@@ -79,13 +78,13 @@ export async function runEncryptedInference(
 
     onProgress("encoding");
     const encodedInput = encoder.encode(Float64Array.from(features), scale);
-    if (!encodedInput) throw new Error("CKKS encoder did not return a plaintext.");
+    if (!encodedInput) throw new Error("CKKS encoding failed.");
     cleanup.push(encodedInput);
 
     onProgress("encrypting");
     const encryptionStarted = performance.now();
     const encryptedInput = encryptor.encrypt(encodedInput);
-    if (!encryptedInput) throw new Error("CKKS encryptor did not return a ciphertext.");
+    if (!encryptedInput) throw new Error("CKKS encryption failed.");
     cleanup.push(encryptedInput);
     const compression = seal.ComprModeType.zlib;
     const serializedCiphertext = encryptedInput.save(compression);
@@ -94,7 +93,7 @@ export async function runEncryptedInference(
     const encryptionMs = performance.now() - encryptionStarted;
 
     const request: InferenceRequest = {
-      modelId: PRIVATE_MODEL.id,
+      modelId: CONSULTATION_MODEL.id,
       profileId: CKKS_PROFILE.id,
       ciphertext: serializedCiphertext,
       galoisKeys: serializedGaloisKeys,
@@ -124,26 +123,23 @@ export async function runEncryptedInference(
     encryptedOutput.load(verified.context, payload.ciphertext);
     cleanup.push(encryptedOutput);
     const decrypted = decryptor.decrypt(encryptedOutput);
-    if (!decrypted) throw new Error("CKKS decryptor did not return a plaintext.");
+    if (!decrypted) throw new Error("CKKS decryption failed.");
     cleanup.push(decrypted);
-    const decoded = encoder.decode(decrypted);
-    const decryptedOutput = decoded[0];
+    const decryptedLogit = encoder.decode(decrypted)[0];
     const decryptionMs = performance.now() - decryptionStarted;
 
     const plaintext = plaintextInference(features);
-    const absoluteError = Math.abs(decryptedOutput - plaintext.output);
-    const precisionDigits = Math.max(
-      0,
-      Math.min(12, Math.floor(-Math.log10(Math.max(absoluteError, 1e-12)))),
-    );
+    const absoluteError = Math.abs(decryptedLogit - plaintext.logit);
+    const probability = sigmoid(decryptedLogit);
     onProgress("verified");
 
     return {
-      plaintextLinear: plaintext.linear,
-      plaintextOutput: plaintext.output,
-      decryptedOutput,
+      plaintextLogit: plaintext.logit,
+      decryptedLogit,
+      probability,
+      consultationRequired: probability >= CONSULTATION_MODEL.threshold,
+      threshold: CONSULTATION_MODEL.threshold,
       absoluteError,
-      precisionDigits,
       totalMs: performance.now() - totalStarted,
       keygenMs,
       encryptionMs,
@@ -151,13 +147,8 @@ export async function runEncryptedInference(
       decryptionMs,
       requestBytes,
       publicMaterialBytes,
-      ciphertextPreview: serializedCiphertext.slice(0, 132),
+      ciphertextPreview: serializedCiphertext.slice(0, 112),
       server: payload.metrics,
-      security: {
-        requestedModulusBits: verified.requestedBits,
-        maximumModulusBits: verified.maximumBits,
-        parametersAccepted: true,
-      },
     };
   } finally {
     for (const item of cleanup.reverse()) {
@@ -169,4 +160,3 @@ export async function runEncryptedInference(
     }
   }
 }
-

@@ -3,7 +3,7 @@ import wasm from "node-seal/seal_throws_wasm_cf_worker.wasm";
 import { createVerifiedContext } from "../../../lib/ckks-context";
 import {
   CKKS_PROFILE,
-  PRIVATE_MODEL,
+  CONSULTATION_MODEL,
   approximateBase64Bytes,
   type InferenceRequest,
 } from "../../../lib/ckks-model";
@@ -11,12 +11,15 @@ import {
 export const runtime = "edge";
 
 const sealPromise = SEAL(wasm);
-const MAX_SERIALIZED_FIELD = 12_000_000;
+const MAX_SERIALIZED_FIELD = 18_000_000;
 
 function validateRequest(value: unknown): asserts value is InferenceRequest {
   if (!value || typeof value !== "object") throw new Error("Invalid request body.");
   const payload = value as Partial<InferenceRequest>;
-  if (payload.modelId !== PRIVATE_MODEL.id || payload.profileId !== CKKS_PROFILE.id) {
+  if (
+    payload.modelId !== CONSULTATION_MODEL.id ||
+    payload.profileId !== CKKS_PROFILE.id
+  ) {
     throw new Error("Model or CKKS profile mismatch.");
   }
   for (const key of ["ciphertext", "galoisKeys", "relinKeys"] as const) {
@@ -52,118 +55,109 @@ export async function POST(request: Request) {
     relinKeys.load(verified.context, payload.relinKeys);
 
     const scale = 2 ** CKKS_PROFILE.scaleBits;
-    const trace: string[] = [
-      "ciphertext accepted",
-      "secret key absent",
-      "plaintext weights encoded",
-    ];
     const started = performance.now();
+    const trace = [
+      "encrypted 20-feature vector accepted",
+      "private decryption material unavailable to evaluator",
+      "six-neuron polynomial network started",
+    ];
+    let encryptedLogit: ReturnType<typeof seal.CipherText> | null = null;
 
-    const encodedWeights = encoder.encode(
-      Float64Array.from(PRIVATE_MODEL.weights),
+    for (
+      let unit = 0;
+      unit < CONSULTATION_MODEL.architecture.hiddenUnits;
+      unit += 1
+    ) {
+      const weights = encoder.encode(
+        Float64Array.from(CONSULTATION_MODEL.weights.hiddenWeights[unit]),
+        scale,
+      );
+      if (!weights) throw new Error(`Could not encode hidden unit ${unit}.`);
+      cleanup.push(weights);
+
+      const dotProduct = evaluator.multiplyPlain(encryptedInput, weights);
+      if (!dotProduct) throw new Error(`Hidden unit ${unit} multiply failed.`);
+      cleanup.push(dotProduct);
+      evaluator.rescaleToNext(dotProduct, dotProduct);
+      dotProduct.setScale(scale);
+
+      for (const rotation of CKKS_PROFILE.rotations) {
+        const rotated = evaluator.rotateVector(dotProduct, rotation, galoisKeys);
+        if (!rotated) throw new Error(`Rotation ${rotation} failed.`);
+        cleanup.push(rotated);
+        evaluator.add(dotProduct, rotated, dotProduct);
+      }
+
+      const bias = encoder.encode(
+        Float64Array.from([CONSULTATION_MODEL.weights.hiddenBias[unit]]),
+        scale,
+      );
+      if (!bias) throw new Error(`Could not encode hidden bias ${unit}.`);
+      cleanup.push(bias);
+      evaluator.plainModSwitchTo(bias, dotProduct.parmsId, bias);
+      evaluator.addPlain(dotProduct, bias, dotProduct);
+
+      const activated = evaluator.square(dotProduct);
+      if (!activated) throw new Error(`Hidden unit ${unit} square failed.`);
+      cleanup.push(activated);
+      evaluator.relinearize(activated, relinKeys, activated);
+      evaluator.rescaleToNext(activated, activated);
+      activated.setScale(scale);
+
+      evaluator.cipherModSwitchTo(dotProduct, activated.parmsId, dotProduct);
+      dotProduct.setScale(scale);
+      evaluator.add(activated, dotProduct, activated);
+
+      const outputWeight = encoder.encode(
+        Float64Array.from([CONSULTATION_MODEL.weights.outputWeights[unit]]),
+        scale,
+      );
+      if (!outputWeight) throw new Error(`Could not encode output weight ${unit}.`);
+      cleanup.push(outputWeight);
+      evaluator.plainModSwitchTo(outputWeight, activated.parmsId, outputWeight);
+
+      const contribution = evaluator.multiplyPlain(activated, outputWeight);
+      if (!contribution) throw new Error(`Output contribution ${unit} failed.`);
+      cleanup.push(contribution);
+      evaluator.rescaleToNext(contribution, contribution);
+      contribution.setScale(scale);
+
+      if (!encryptedLogit) {
+        encryptedLogit = contribution;
+      } else {
+        evaluator.add(encryptedLogit, contribution, encryptedLogit);
+      }
+    }
+
+    if (!encryptedLogit) throw new Error("Network produced no encrypted output.");
+
+    const outputBias = encoder.encode(
+      Float64Array.from([CONSULTATION_MODEL.weights.outputBias]),
       scale,
     );
-    if (!encodedWeights) throw new Error("Could not encode model weights.");
-    cleanup.push(encodedWeights);
-
-    const score = evaluator.multiplyPlain(encryptedInput, encodedWeights);
-    if (!score) throw new Error("Encrypted linear layer failed.");
-    cleanup.push(score);
-    evaluator.rescaleToNext(score, score);
-    score.setScale(scale);
-    trace.push("multiply plaintext weights", "rescale → level 1");
-
-    const rotatedOne = evaluator.rotateVector(score, 1, galoisKeys);
-    if (!rotatedOne) throw new Error("Rotation by one failed.");
-    cleanup.push(rotatedOne);
-    evaluator.add(score, rotatedOne, score);
-    const rotatedTwo = evaluator.rotateVector(score, 2, galoisKeys);
-    if (!rotatedTwo) throw new Error("Rotation by two failed.");
-    cleanup.push(rotatedTwo);
-    evaluator.add(score, rotatedTwo, score);
-    trace.push("rotate +1", "add", "rotate +2", "add");
-
-    const encodedBias = encoder.encode(
-      Float64Array.from([PRIVATE_MODEL.bias]),
-      scale,
+    if (!outputBias) throw new Error("Could not encode output bias.");
+    cleanup.push(outputBias);
+    evaluator.plainModSwitchTo(outputBias, encryptedLogit.parmsId, outputBias);
+    evaluator.addPlain(encryptedLogit, outputBias, encryptedLogit);
+    trace.push(
+      "encrypted hidden activations q(z) = z + z^2 evaluated",
+      "encrypted output logit assembled",
+      "encrypted result returned without inspection",
     );
-    if (!encodedBias) throw new Error("Could not encode model bias.");
-    cleanup.push(encodedBias);
-    evaluator.plainModSwitchTo(encodedBias, score.parmsId, encodedBias);
-    evaluator.addPlain(score, encodedBias, score);
-    trace.push("add plaintext bias");
-
-    // p(z) = 0.5 + 0.197z - 0.004z³. The evaluator never decodes z.
-    const squared = evaluator.square(score);
-    if (!squared) throw new Error("Encrypted square failed.");
-    cleanup.push(squared);
-    evaluator.relinearize(squared, relinKeys, squared);
-    evaluator.rescaleToNext(squared, squared);
-    squared.setScale(scale);
-    trace.push("square", "relinearize", "rescale → level 2");
-
-    const encodedCubic = encoder.encode(
-      Float64Array.from([PRIVATE_MODEL.activation.cubic]),
-      scale,
-    );
-    if (!encodedCubic) throw new Error("Could not encode cubic coefficient.");
-    cleanup.push(encodedCubic);
-    evaluator.plainModSwitchTo(encodedCubic, score.parmsId, encodedCubic);
-    const scaledScore = evaluator.multiplyPlain(score, encodedCubic);
-    if (!scaledScore) throw new Error("Encrypted cubic coefficient failed.");
-    cleanup.push(scaledScore);
-    evaluator.rescaleToNext(scaledScore, scaledScore);
-    scaledScore.setScale(scale);
-
-    const cubicTerm = evaluator.multiply(squared, scaledScore);
-    if (!cubicTerm) throw new Error("Encrypted cubic term failed.");
-    cleanup.push(cubicTerm);
-    evaluator.relinearize(cubicTerm, relinKeys, cubicTerm);
-    evaluator.rescaleToNext(cubicTerm, cubicTerm);
-    cubicTerm.setScale(scale);
-    trace.push("multiply cubic coefficient", "multiply z³", "relinearize", "rescale → level 3");
-
-    const encodedLinear = encoder.encode(
-      Float64Array.from([PRIVATE_MODEL.activation.linear]),
-      scale,
-    );
-    if (!encodedLinear) throw new Error("Could not encode linear coefficient.");
-    cleanup.push(encodedLinear);
-    evaluator.plainModSwitchTo(encodedLinear, score.parmsId, encodedLinear);
-    const linearTerm = evaluator.multiplyPlain(score, encodedLinear);
-    if (!linearTerm) throw new Error("Encrypted linear activation failed.");
-    cleanup.push(linearTerm);
-    evaluator.rescaleToNext(linearTerm, linearTerm);
-    linearTerm.setScale(scale);
-    evaluator.cipherModSwitchTo(linearTerm, cubicTerm.parmsId, linearTerm);
-    linearTerm.setScale(scale);
-
-    const encodedConstant = encoder.encode(
-      Float64Array.from([PRIVATE_MODEL.activation.constant]),
-      scale,
-    );
-    if (!encodedConstant) throw new Error("Could not encode activation constant.");
-    cleanup.push(encodedConstant);
-    evaluator.plainModSwitchTo(encodedConstant, cubicTerm.parmsId, encodedConstant);
-
-    evaluator.add(cubicTerm, linearTerm, cubicTerm);
-    evaluator.addPlain(cubicTerm, encodedConstant, cubicTerm);
-    trace.push("align levels", "add linear term", "add activation constant");
 
     const computeMs = performance.now() - started;
-    const compression = seal.ComprModeType.zlib;
-    const encryptedOutput = cubicTerm.save(compression);
+    const encryptedOutput = encryptedLogit.save(seal.ComprModeType.zlib);
 
     return Response.json({
       ciphertext: encryptedOutput,
       metrics: {
         computeMs,
         operations: {
-          additions: 5,
-          multiplications: 5,
-          rotations: 2,
-          rescales: 5,
-          relinearizations: 2,
+          additions: 42,
+          multiplications: 18,
+          rotations: 30,
+          rescales: 18,
+          relinearizations: 6,
         },
         inputCiphertextBytes: approximateBase64Bytes(payload.ciphertext),
         outputCiphertextBytes: approximateBase64Bytes(encryptedOutput),
@@ -172,7 +166,8 @@ export async function POST(request: Request) {
       },
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Encrypted inference failed.";
+    const message =
+      error instanceof Error ? error.message : "Encrypted inference failed.";
     return Response.json({ error: message }, { status: 400 });
   } finally {
     for (const item of cleanup.reverse()) {
@@ -184,4 +179,3 @@ export async function POST(request: Request) {
     }
   }
 }
-
